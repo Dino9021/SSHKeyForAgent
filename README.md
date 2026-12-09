@@ -94,10 +94,11 @@ sudo ./enable-ssh-key-login.sh admin 'ssh-ed25519 AAAA... user-at-PC-for-lab-lin
 腳本會依序：
 
 1. 沒有 `sshd` 才用 `apt-get` 或 `dnf` 安裝 openssh-server。
-2. 建立 `~/.ssh`（700）與 `authorized_keys`（600），加入公鑰（不重複），SELinux 主機會執行 `restorecon`。
-3. 若 `PubkeyAuthentication` 未開啟，寫入 `/etc/ssh/sshd_config.d/10-pubkey.conf`（沒有 `sshd_config.d` include 時會提示手動設定）。**密碼登入設定不會被更動。**
-4. 先用 `sshd -t` 檢查設定，通過才啟用並重啟服務（`ssh` 或 `sshd`）。
-5. 有第三個參數時，在 ufw 或 firewalld（須為啟用中）**新增**一條允許該來源連 22 埠的規則。這只是加一條允許規則，**不會**封鎖其他來源；兩者都未啟用則忽略。
+2. 建立 `~/.ssh`（700）與 `authorized_keys`（600），加入公鑰（不重複），SELinux 主機會執行 `restorecon`。家目錄若群組或其他人可寫入，會移除該寫入權限（否則 sshd 拒絕金鑰登入）；家目錄擁有者不是該帳號或 root 時會顯示警告。
+3. 主機金鑰：先以 `ssh-keygen -A` 補齊缺少的預設主機金鑰，再把 sshd 回報「權限過寬」的主機金鑰改為 600。其他主機金鑰維持發行版原本的權限。
+4. 若 `PubkeyAuthentication` 未開啟，寫入 `/etc/ssh/sshd_config.d/10-pubkey.conf`（沒有 `sshd_config.d` include 時會提示手動設定）。**密碼登入設定不會被更動。**
+5. 先用 `sshd -t` 檢查設定，通過才啟用並重啟服務（`ssh` 或 `sshd`）。
+6. 有第三個參數時，在 ufw 或 firewalld（須為啟用中）**新增**一條允許該來源連 22 埠的規則。這只是加一條允許規則，**不會**封鎖其他來源；兩者都未啟用則忽略。
 
 > 本腳本必須是 LF 換行。若從 Windows 複製過去後出現 `$'\r': command not found` 或 `invalid option name`，請先執行 `sed -i 's/\r$//' enable-ssh-key-login.sh`。
 

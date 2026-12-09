@@ -49,7 +49,29 @@ fi
 chown "$user:$group" "$auth"; chmod 600 "$auth"
 command -v restorecon >/dev/null && restorecon -R "$home/.ssh" || true   # SELinux hosts
 
-# 3. Public-key login on (password login is left as it is).
+# sshd (StrictModes) also refuses the key when the home directory is group/world-writable
+# or owned by someone other than the user or root.
+read -r home_uid home_mode < <(stat -c '%u %a' "$home")
+if (( (8#$home_mode & 8#022) != 0 )); then
+    chmod go-w "$home"
+    echo "Home directory was group/world-writable (mode $home_mode), removed that write bit: $home"
+fi
+if [[ "$home_uid" != "$(id -u "$user")" && "$home_uid" != 0 ]]; then
+    echo "WARNING: $home is owned by uid $home_uid, not $user - sshd will refuse key login until that is fixed." >&2
+fi
+
+# 3. Host keys: create any missing default key (some distributions only do this on the first service
+#    start), then tighten each key sshd itself reports as too open. sshd skips such a key; with none
+#    left it will not start, and with only a key type the client does not accept it offers none.
+ssh-keygen -A
+check="$("$SSHD" -t 2>&1)" || true
+while IFS= read -r key; do
+    [[ -f "$key" ]] || continue
+    chmod 600 "$key"
+    echo "Host key was too open, set to 600: $key"
+done < <(printf '%s\n' "$check" | sed -n "s/.*Permissions 0[0-7]* for '\(.*\)' are too open\..*/\1/p")
+
+# 4. Public-key login on (password login is left as it is).
 if [[ "$("$SSHD" -T 2>/dev/null | awk '/^pubkeyauthentication/{print $2}')" != "yes" ]]; then
     if [[ -d /etc/ssh/sshd_config.d ]] && grep -qE '^\s*Include\s+/etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
         echo "PubkeyAuthentication yes" > /etc/ssh/sshd_config.d/10-pubkey.conf
@@ -59,12 +81,12 @@ if [[ "$("$SSHD" -T 2>/dev/null | awk '/^pubkeyauthentication/{print $2}')" != "
 fi
 "$SSHD" -t   # refuse to restart on a broken config
 
-# 4. Service (Debian/Ubuntu: ssh; RHEL family: sshd).
+# 5. Service (Debian/Ubuntu: ssh; RHEL family: sshd).
 if systemctl cat ssh.service >/dev/null 2>&1; then svc=ssh; else svc=sshd; fi
 systemctl enable "$svc" >/dev/null 2>&1 || true
 systemctl restart "$svc"
 
-# 5. Optional firewall restriction.
+# 6. Optional firewall restriction.
 if [[ -n "$allow" ]]; then
     if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
         ufw allow from "$allow" to any port 22 proto tcp
