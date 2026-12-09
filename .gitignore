@@ -1,3 +1,5 @@
 # local agent workspace, not part of the project
 .claude/
 Memory/
+# owner's debug exchange folder: logs carry host names, IPs and accounts
+Debug/

@@ -71,8 +71,9 @@ pwsh .\New-SshKey.ps1 -Target 192.168.10.20 -User admin -Alias lab-win
    - 優先從 [Win32-OpenSSH 最新 Release](https://github.com/PowerShell/Win32-OpenSSH/releases/latest) 下載符合本機架構的 MSI（`OpenSSH-Win64/ARM64/Win32-v*.msi`），以 GitHub 提供的 SHA256 核對後靜默安裝。
    - 無法連上 GitHub、找不到對應檔案或 SHA256 核對失敗時，才改裝 Windows 內建版本（Windows capability）。
    - 安裝後設為自動啟動並啟動。
+   - 修正主機金鑰（`%ProgramData%\ssh\ssh_host_*_key`）的權限：擁有者設為 SYSTEM，只允許 SYSTEM 與 Administrators 存取。權限過寬的主機金鑰會被 sshd 略過；全部被略過時連線會出現 `no matching host key type found. Their offer:`（後面空白）。
 2. 解析帳號 SID，判斷是否為本機 Administrators 成員。
-3. 寫入公鑰（ASCII、不重複）並鎖定 ACL：
+3. 寫入公鑰（ASCII、不重複）並鎖定 ACL（設定擁有者、移除繼承與其他所有帳號的權限）：
    - 帳號是系統管理員且 `sshd_config` 使用 `administrators_authorized_keys` → 寫入 `%ProgramData%\ssh\administrators_authorized_keys`
    - 其他情況 → 寫入該帳號的 `%USERPROFILE%\.ssh\authorized_keys`
    - 若帳號只是透過網域或巢狀群組成為管理員，`Auto` 可能判斷錯誤，請改用 `-KeyFile Admin` 重跑。

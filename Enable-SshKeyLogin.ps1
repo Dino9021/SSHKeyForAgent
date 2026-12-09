@@ -17,6 +17,28 @@ $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $elevated) { Write-Error 'Run this script elevated (Run as administrator).'; exit 1 }
 
+function Set-SshFileAcl([string]$Path, [string]$OwnerSid, [string[]]$AllowSids) {
+    # sshd ignores a key file whose owner or ACL lets anyone else in ("Bad owner" / "bad permissions").
+    # Set the owner, drop inheritance, grant FullControl to exactly $AllowSids, remove every other entry.
+    & icacls $Path /setowner "*$OwnerSid" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed on $Path" }
+    $grant = foreach ($s in $AllowSids) { '/grant:r'; "*${s}:F" }
+    & icacls $Path /inheritance:r @grant | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls /grant failed on $Path" }
+    $extra = (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -notin $AllowSids } | Sort-Object -Unique
+    foreach ($s in $extra) {
+        & icacls $Path /remove "*$s" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls /remove $s failed on $Path" }
+    }
+    # Read back and refuse to report success on a file that still has the wrong owner or an extra entry.
+    $acl   = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $left  = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -notin $AllowSids })
+    if ($owner -ne $OwnerSid -or $left.Count) { throw "ACL still wrong on $Path (owner $owner, extra: $($left -join ', '))" }
+}
+
 $PublicKey = $PublicKey.Trim()
 if ($PublicKey -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3}( \S+)?$') {
     Write-Error "Not an OpenSSH public key line (got: $($PublicKey.Substring(0, [Math]::Min(40, $PublicKey.Length)))...)."; exit 1
@@ -68,6 +90,14 @@ if (-not $svc) {
 Set-Service sshd -StartupType Automatic
 Start-Service sshd   # also creates %ProgramData%\ssh\sshd_config on first start
 
+# --- 1b. Host keys: sshd skips a private host key not owned/accessible by SYSTEM+Administrators only.
+# With every usable key skipped it still listens, but offers no host key ("Their offer:" empty).
+$sshData  = Join-Path $env:ProgramData 'ssh'
+$hostKeys = @(Get-ChildItem -LiteralPath $sshData -File | Where-Object { $_.Name -match '^ssh_host_.+_key$' })
+foreach ($hk in $hostKeys) { Set-SshFileAcl $hk.FullName 'S-1-5-18' @('S-1-5-18', 'S-1-5-32-544') }
+if ($hostKeys.Count) { Write-Host "Host key permissions set (owner SYSTEM; SYSTEM + Administrators only): $($hostKeys.Name -join ', ')" }
+else { Write-Warning "No host keys found in $sshData." }
+
 # --- 2. Resolve the account: SID, admin or not, profile folder ---------------------------------
 $acctName = if ($User -match '@') { $u, $d = $User -split '@', 2; "$($d.Split('.')[0])\$u" } else { $User }
 try { $sid = (New-Object Security.Principal.NTAccount($acctName)).Translate([Security.Principal.SecurityIdentifier]).Value }
@@ -89,7 +119,8 @@ if ($KeyFile -eq 'Auto') {
 
 if ($KeyFile -eq 'Admin') {
     $authFile = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-    $aclArgs  = @('/inheritance:r', '/grant', '*S-1-5-32-544:F', '/grant', '*S-1-5-18:F')
+    $aclOwner = 'S-1-5-18'
+    $aclAllow = @('S-1-5-18', 'S-1-5-32-544')
 } else {
     $profile = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
     if (-not $profile -or -not (Test-Path -LiteralPath $profile)) {
@@ -98,7 +129,8 @@ if ($KeyFile -eq 'Admin') {
     $sshDir = Join-Path $profile '.ssh'
     New-Item -ItemType Directory -Force $sshDir | Out-Null
     $authFile = Join-Path $sshDir 'authorized_keys'
-    $aclArgs  = @('/inheritance:r', '/grant', "*${sid}:F", '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F')
+    $aclOwner = $sid
+    $aclAllow = @($sid, 'S-1-5-18', 'S-1-5-32-544')
 }
 
 # --- 3. Add the key once, ASCII, and lock the ACL (sshd ignores a file others can write) -------
@@ -109,7 +141,7 @@ if ((Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue) -contains
     Add-Content -LiteralPath $authFile -Value $PublicKey -Encoding ascii
     Write-Host "Key added to $authFile"
 }
-& icacls $authFile @aclArgs | Out-Null
+Set-SshFileAcl $authFile $aclOwner $aclAllow
 
 # --- 4. Firewall: make sure TCP 22 is open inbound; optionally restrict the source -------------
 $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
