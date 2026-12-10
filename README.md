@@ -9,7 +9,7 @@ Agent 無法在互動式密碼提示中輸入密碼，因此需要事先設好�
 | 腳本 | 在哪裡執行 | 權限 | 用途 |
 |---|---|---|---|
 | `New-SshKey.ps1` | **本機**（Agent 所在的 Windows） | 一般使用者（不要用系統管理員） | 為每台目標主機產生一把專用金鑰、寫入 `~/.ssh/config`，並印出要在遠端執行的完整指令 |
-| `Enable-SshKeyLogin.ps1` | **遠端 Windows** 主機 | 系統管理員（PowerShell 7） | 安裝／啟動 OpenSSH Server、把公鑰放進正確的 authorized_keys、設定 ACL 與防火牆 |
+| `Enable-SshKeyLogin.ps1` | **遠端 Windows** 主機 | 系統管理員（PowerShell 5.1 或 7） | 安裝／啟動 OpenSSH Server、把公鑰放進正確的 authorized_keys、設定 ACL 與防火牆 |
 | `enable-ssh-key-login.sh` | **遠端 Linux** 主機 | `sudo` | 安裝 openssh-server（若缺）、加入公鑰、確保開啟公鑰登入、重啟服務 |
 
 **不帶參數直接執行也可以**：三支腳本都會在執行時詢問缺少的必要資料（見各節說明）。
@@ -17,12 +17,15 @@ Agent 無法在互動式密碼提示中輸入密碼，因此需要事先設好�
 ## 需求
 
 - 本機：Windows、PowerShell 7（`winget install Microsoft.PowerShell`）、OpenSSH Client（`ssh-keygen`）。
-- 遠端 Windows：PowerShell 7、系統管理員權限；登入帳號必須已在該機器登入過一次（要有使用者設定檔）。
+- 遠端 Windows：系統管理員權限（Windows PowerShell 5.1 即可，見下方說明）；登入帳號必須已在該機器登入過一次（要有使用者設定檔）。
 - 遠端 Linux：`bash`、`systemd`；套件管理器為 `apt-get` 或 `dnf`（其他發行版需先自行安裝 openssh-server）。
 
 Windows 上的 OpenSSH（Client 與 Server）來自 [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH)。`Enable-SshKeyLogin.ps1` 在遠端找不到 `sshd` 服務時，會從 Win32-OpenSSH 的最新 Release 下載 MSI 安裝；只有下載不到時才改裝 Windows 內建版本。已經有 `sshd`（任何版本）就直接沿用、不重裝。
 
-兩支 PowerShell 腳本若在 Windows PowerShell 5.1 中啟動，會自動改用 `pwsh` 重新執行；找不到 `pwsh` 時會停止並提示安裝方式。
+兩支 PowerShell 腳本若在 Windows PowerShell 5.1 中啟動，會自動改用 PowerShell 7（`pwsh`）重新執行。找不到 PowerShell 7 時：
+
+- `Enable-SshKeyLogin.ps1`（遠端）會從 [PowerShell 的 GitHub Releases](https://github.com/PowerShell/PowerShell/releases) 下載「有提供 MSI 安裝檔的最新正式版」（7.7 起只提供 zip／msix，因此目前會是 7.6.x），以 GitHub 提供的 SHA256 核對後**無聲安裝**，再自動改用 PowerShell 7 執行。無法下載或核對失敗時停止並說明原因。
+- `New-SshKey.ps1`（本機）會停止並提示安裝方式（`winget install Microsoft.PowerShell`）。
 
 ## 使用流程
 
@@ -50,7 +53,7 @@ pwsh .\New-SshKey.ps1 -Target 192.168.10.20 -User admin -Alias lab-win
 
 ### 2a. 遠端 Windows
 
-把 `Enable-SshKeyLogin.ps1` 複製到遠端，以系統管理員身分開啟 PowerShell 7，執行步驟 1 印出的指令，例如：
+把 `Enable-SshKeyLogin.ps1` 複製到遠端，以系統管理員身分開啟 PowerShell（Windows PowerShell 5.1 或 PowerShell 7 皆可），執行步驟 1 印出的指令，例如：
 
 ```powershell
 & .\Enable-SshKeyLogin.ps1 -User 'admin' -PublicKey 'ssh-ed25519 AAAA... user-at-PC-for-lab-win'

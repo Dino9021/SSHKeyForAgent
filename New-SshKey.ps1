@@ -81,7 +81,7 @@ Write-Host ''
 Write-Host '=== PUBLIC KEY (one line) ==='
 Write-Host $pub
 Write-Host ''
-Write-Host '=== REMOTE WINDOWS: open PowerShell 7 (pwsh) as Administrator, cd to the script, run: ==='
+Write-Host '=== REMOTE WINDOWS: open PowerShell (5.1 or 7) as Administrator, cd to the script, run: ==='
 Write-Host "& .\Enable-SshKeyLogin.ps1 -User '$User' -PublicKey '$pub'"
 Write-Host ''
 Write-Host '=== REMOTE LINUX: run: ==='

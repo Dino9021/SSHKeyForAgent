@@ -1,4 +1,6 @@
-# Enable-SshKeyLogin.ps1 - run on the REMOTE Windows host, elevated (PowerShell 7 recommended).
+# Enable-SshKeyLogin.ps1 - run on the REMOTE Windows host, elevated. Starts under Windows PowerShell 5.1 or
+# PowerShell 7; on 5.1 without PowerShell 7 it installs PowerShell 7 silently and re-runs itself there.
+# The block before "$ErrorActionPreference = 'Stop'" must stay Windows PowerShell 5.1 compatible.
 param(
     [Parameter(Mandatory)][string]$PublicKey,          # the one line printed by script 1
     [Parameter(Mandatory)][string]$User,               # account that will log in: name, DOMAIN\name or name@domain
@@ -6,10 +8,53 @@ param(
     [string]$AllowFrom                                 # optional, comma-separated: 192.168.10.12,10.10.0.0/24
 )
 if ($PSVersionTable.PSVersion.Major -lt 7) {
-    $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
-    if (-not $pwsh) { Write-Error 'PowerShell 7 is required. Install it: winget install Microsoft.PowerShell'; exit 1 }
+    function Install-PowerShell7 {
+        # Installs, silently, the highest stable PowerShell release on GitHub that ships an MSI for this CPU
+        # (7.7 ships only zip/msix), after checking its sha256 against the GitHub asset digest.
+        # Returns the installed pwsh.exe path; throws on any failure.
+        $ProgressPreference = 'SilentlyContinue'   # the 5.1 progress bar makes downloads very slow
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $cpu  = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        $arch = switch ($cpu) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } 'x86' { 'x86' } default { throw "unsupported CPU architecture: $cpu" } }
+        $rels = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=30' -UseBasicParsing -TimeoutSec 30
+        $cands = foreach ($r in $rels) {
+            if ($r.prerelease -or $r.draft) { continue }
+            foreach ($a in $r.assets) {
+                if ($a.name -match "^PowerShell-(\d+\.\d+\.\d+)-win-$arch\.msi$") { New-Object psobject -Property @{ Ver = [version]$Matches[1]; Asset = $a } }
+            }
+        }
+        $pick = $cands | Sort-Object Ver -Descending | Select-Object -First 1
+        if (-not $pick) { throw "no PowerShell-*-win-$arch.msi in the latest stable releases" }
+        $asset = $pick.Asset
+        if ($asset.digest -notmatch '^sha256:([0-9a-f]{64})$') { throw "asset $($asset.name) has no sha256 digest to verify against" }
+        $want = $Matches[1]
+        $msi  = Join-Path ([IO.Path]::GetTempPath()) $asset.name
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msi -UseBasicParsing -TimeoutSec 600
+        $got = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($got -ne $want) { Remove-Item -LiteralPath $msi; throw "sha256 mismatch for $($asset.name): expected $want, got $got" }
+        Write-Host "Downloaded $($asset.name), sha256 verified. Installing silently..."
+        $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+        Remove-Item -LiteralPath $msi
+        if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "msiexec failed with exit code $($p.ExitCode)" }
+        $exe = Join-Path $pf 'PowerShell\7\pwsh.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { throw "MSI finished but $exe does not exist" }
+        return $exe
+    }
+
+    $pf   = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }   # 64-bit Program Files even from a 32-bit host
+    $cmd  = Get-Command pwsh -ErrorAction SilentlyContinue
+    $pwsh = if ($cmd) { $cmd.Source } elseif (Test-Path -LiteralPath (Join-Path $pf 'PowerShell\7\pwsh.exe')) { Join-Path $pf 'PowerShell\7\pwsh.exe' } else { $null }
+    if (-not $pwsh) {
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdmin) { Write-Error 'Run this script elevated (Run as administrator).'; exit 1 }
+        Write-Host 'PowerShell 7 not found - installing it from GitHub (PowerShell/PowerShell)...'
+        try { $pwsh = Install-PowerShell7 }
+        catch { Write-Error "Could not install PowerShell 7: $($_.Exception.Message). Install it by hand (winget install Microsoft.PowerShell) and re-run."; exit 1 }
+        Write-Host "PowerShell 7 installed: $pwsh"
+    }
     $fwd = foreach ($k in $PSBoundParameters.Keys) { "-$k"; [string]$PSBoundParameters[$k] }
-    & $pwsh.Source -NoProfile -File $PSCommandPath @fwd; exit $LASTEXITCODE
+    & $pwsh -NoProfile -File $PSCommandPath @fwd; exit $LASTEXITCODE
 }
 $ErrorActionPreference = 'Stop'
 
