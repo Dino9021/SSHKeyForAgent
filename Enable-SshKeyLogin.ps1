@@ -153,10 +153,19 @@ $adminFileInUse = (Test-Path $cfgPath) -and
     (Select-String -LiteralPath $cfgPath -Pattern '^\s*AuthorizedKeysFile\s+.*administrators_authorized_keys' -Quiet)
 
 if ($KeyFile -eq 'Auto') {
-    $isAdmin = $false
+    # ADSI reads each member's SID directly. Get-LocalGroupMember throws when the group holds an
+    # orphaned or unresolvable member, which used to read as "not admin" and put the key in the wrong file.
     try {
-        $isAdmin = [bool](Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid })
-    } catch { }
+        $grpName = (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')).Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+        $memberSids = @(([ADSI]"WinNT://./$grpName,group").psbase.Invoke('Members') | ForEach-Object {
+            $bytes = $_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)
+            (New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value
+        })
+        $isAdmin = $memberSids -contains $sid
+    } catch {
+        Write-Error ("Cannot read the local Administrators group ($($_.Exception.Message)). " +
+            "Re-run with -KeyFile Admin if $acctName is an administrator, otherwise -KeyFile User."); exit 1
+    }
     $KeyFile = if ($isAdmin -and $adminFileInUse) { 'Admin' } else { 'User' }
     Write-Host "Account $acctName ($sid): admin=$isAdmin, sshd uses administrators_authorized_keys=$adminFileInUse -> key file: $KeyFile"
     Write-Host '  (if the account is an admin only through a domain/nested group, re-run with -KeyFile Admin)'
