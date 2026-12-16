@@ -42,9 +42,13 @@ pwsh .\New-SshKey.ps1 -Target 192.168.10.20 -User admin -Alias lab-win
 | `-Target` | 遠端主機名稱或 IP（必填） | — |
 | `-User` | 遠端登入帳號，可用 `name`、`DOMAIN\name`、`name@domain` | 本機使用者名稱 |
 | `-Alias` | 之後 `ssh <別名>` 用的短名稱 | 與 Target 相同 |
+| `-Replace` | 同一目標已有舊設定時，不詢問直接刪除並重建（見下方第 0 步） | 不指定（會詢問） |
 
 腳本會：
 
+0. 檢查同一目標是否已有舊設定：`~/.ssh/config` 裡同別名或 `HostName` 相同的區段、同別名的金鑰檔、`~/.ssh/known_hosts` 裡該主機的主機金鑰。有的話列出來並詢問「刪除並重新開始？[y/N]」（例如目標重灌後出現 `REMOTE HOST IDENTIFICATION HAS CHANGED`）：
+   - `y`（或 `-Replace`）：刪除舊金鑰檔、刪除對應的 config 區段（先備份成 `config.bak-<時間>`）、以 `ssh-keygen -R` 清除 known_hosts 紀錄（備份為 `known_hosts.old`），接著產生新金鑰。若目標**沒有**重灌，遠端 authorized_keys 裡的舊公鑰那一行仍在，請自行刪除。
+   - 直接按 Enter：全部保留，行為與原本相同。
 1. 產生 `~/.ssh/id_ed25519_<別名>`（ed25519、無密碼），**已存在就不覆寫**，並把私鑰 ACL 鎖成只有自己可讀。
 2. 在 `~/.ssh/config` 加入 `Host <別名>` 區段（`HostName`、`User`、`IdentityFile`、`IdentitiesOnly yes`）；同名區段已存在則不更動。
 3. 印出公鑰，以及要貼到遠端 Windows 或 Linux 執行的整行指令。
