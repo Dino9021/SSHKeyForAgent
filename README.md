@@ -1,22 +1,24 @@
 # SSHKeyForAgent
 
-用三支腳本，快速讓本機上的 AI Agent（Claude Code、Codex CLI 等）能以 **SSH 金鑰免密碼** 登入遠端 Windows 或 Linux 主機。
+用幾支腳本，快速讓本機上的 AI Agent（Claude Code、Codex CLI 等）能以 **SSH 金鑰免密碼** 登入遠端 Windows 或 Linux 主機。
 
 Agent 無法在互動式密碼提示中輸入密碼，因此需要事先設好金鑰登入；設定完成後，Agent 只要執行 `ssh <別名> <指令>` 即可操作遠端主機。
 
-## 三支腳本
+## 腳本
 
 | 腳本 | 在哪裡執行 | 權限 | 用途 |
 |---|---|---|---|
 | `New-SshKey.ps1` | **本機**（Agent 所在的 Windows） | 一般使用者（不要用系統管理員） | 為每台目標主機產生一把專用金鑰、寫入 `~/.ssh/config`，並印出要在遠端執行的完整指令 |
+| `new-ssh-key.sh` | **本機**（Agent 所在的 Linux 或 macOS） | 一般使用者（不要用 root） | 與 `New-SshKey.ps1` 相同 |
 | `Enable-SshKeyLogin.ps1` | **遠端 Windows** 主機 | 系統管理員（PowerShell 5.1 或 7） | 安裝／啟動 OpenSSH Server、把公鑰放進正確的 authorized_keys、設定 ACL 與防火牆 |
 | `enable-ssh-key-login.sh` | **遠端 Linux** 主機 | `sudo` | 安裝 openssh-server（若缺）、加入公鑰、確保開啟公鑰登入、重啟服務 |
 
-**不帶參數直接執行也可以**：三支腳本都會在執行時詢問缺少的必要資料（見各節說明）。
+**不帶參數直接執行也可以**：每支腳本都會在執行時詢問缺少的必要資料（見各節說明）。
 
 ## 需求
 
-- 本機：Windows、PowerShell 7（`winget install Microsoft.PowerShell`）、OpenSSH Client（`ssh-keygen`）。
+- 本機 Windows：PowerShell 7（`winget install Microsoft.PowerShell`）、OpenSSH Client（`ssh-keygen`）。
+- 本機 Linux／macOS：`bash`（macOS 內建的 3.2 即可）、OpenSSH Client（`ssh-keygen`，兩者通常都已內建）。
 - 遠端 Windows：系統管理員權限（Windows PowerShell 5.1 即可，見下方說明）；登入帳號必須已在該機器登入過一次（要有使用者設定檔）。
 - 遠端 Linux：`bash`、`systemd`；套件管理器為 `apt-get` 或 `dnf`（其他發行版需先自行安裝 openssh-server）。
 
@@ -54,6 +56,24 @@ pwsh .\New-SshKey.ps1 -Target 192.168.10.20 -User admin -Alias lab-win
 3. 印出公鑰，以及要貼到遠端 Windows 或 Linux 執行的整行指令。
 
 > 私鑰只留在本機，絕不複製到遠端；只有 `.pub` 那一行公鑰需要帶過去。
+
+#### 本機是 Linux 或 macOS
+
+改用 `new-ssh-key.sh`，做的事與上面完全相同（含第 0 步的舊設定檢查），只是參數改成短選項：
+
+```bash
+chmod +x new-ssh-key.sh   # 若從 Git clone 下來已可執行，可省略
+./new-ssh-key.sh -t 192.168.10.20 -u admin -a lab-win
+```
+
+| 參數 | 對應 `New-SshKey.ps1` | 說明 |
+|---|---|---|
+| `-t` | `-Target` | 遠端主機名稱或 IP（必填） |
+| `-u` | `-User` | 遠端登入帳號，預設為本機使用者名稱 |
+| `-a` | `-Alias` | 短名稱，預設與目標相同 |
+| `-r` | `-Replace` | 舊設定不詢問直接刪除並重建 |
+
+不帶參數時會在終端機逐一詢問；不是在終端機執行（例如由程式呼叫）而又缺少目標時，會顯示用法後結束，遇到舊設定則一律保留（要刪除請加 `-r`）。私鑰權限設為 600，`~/.ssh` 設為 700。
 
 ### 2a. 遠端 Windows
 
