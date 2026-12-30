@@ -100,11 +100,12 @@ chmod +x new-ssh-key.sh   # 若從 Git clone 下來已可執行，可省略
    - 安裝後設為自動啟動並啟動。
    - 修正主機金鑰（`%ProgramData%\ssh\ssh_host_*_key`）的權限：擁有者設為 SYSTEM，只允許 SYSTEM 與 Administrators 存取。權限過寬的主機金鑰會被 sshd 略過；全部被略過時連線會出現 `no matching host key type found. Their offer:`（後面空白）。
 2. 解析帳號 SID，判斷是否為本機 Administrators 成員（以 ADSI 直接讀成員 SID；群組裡有已刪除帳號留下的孤兒 SID 也不影響）。讀不到群組成員時會停止並提示改用 `-KeyFile Admin` 或 `-KeyFile User`，不會自行猜測。
-3. 寫入公鑰（ASCII、不重複）並鎖定 ACL（設定擁有者、移除繼承與其他所有帳號的權限）：
+3. 寫入公鑰（ASCII、不重複）並鎖定 ACL（設定擁有者、移除繼承與其他所有帳號的權限；腳本會先啟用 SeRestorePrivilege／SeTakeOwnershipPrivilege，才能把擁有者設為 SYSTEM 或其他帳號）：
    - 帳號是系統管理員且 `sshd_config` 使用 `administrators_authorized_keys` → 寫入 `%ProgramData%\ssh\administrators_authorized_keys`
    - 其他情況 → 寫入該帳號的 `%USERPROFILE%\.ssh\authorized_keys`
    - 若帳號只是透過網域或巢狀群組成為管理員，`Auto` 可能判斷錯誤，請改用 `-KeyFile Admin` 重跑。
 4. 確保防火牆有開放 TCP 22 的入站規則；有 `-AllowFrom` 時把該規則限縮到指定來源（**其他已開放 22 埠的規則仍然有效**）。
+   - 在 Windows Server 2012 R2 這類只有 Windows PowerShell 4.0 的主機上，PowerShell 7 載入不了防火牆模組（NetSecurity），此時改用 `netsh advfirewall` 建立／限縮 `SshKeyLogin-In-TCP` 規則。
 5. 若有安裝 PowerShell 7，把 SSH 預設 shell 設為 `pwsh.exe`，然後重啟 `sshd`。
 
 ### 2b. 遠端 Linux

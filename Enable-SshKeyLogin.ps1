@@ -226,17 +226,39 @@ if ((Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue) -contains
 Set-SshFileAcl $authFile $aclOwner $aclAllow
 
 # --- 4. Firewall: make sure TCP 22 is open inbound; optionally restrict the source -------------
-$rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
-if (-not $rule) { $rule = Get-NetFirewallRule -Name 'SshKeyLogin-In-TCP' -ErrorAction SilentlyContinue }
-if (-not $rule) {
-    $rule = New-NetFirewallRule -Name 'SshKeyLogin-In-TCP' -DisplayName 'OpenSSH Server (TCP 22)' `
-            -Enabled True -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
+function Set-SshFirewallNetsh([string]$Name, [int]$Port, [string[]]$RemoteIp) {
+    # For hosts where PowerShell 7 cannot load the NetSecurity module (Windows Server 2012 R2 and older
+    # ship Windows PowerShell 4.0, and loading it through Windows PowerShell compatibility needs 5.1).
+    $null = & netsh advfirewall firewall show rule "name=$Name" 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $out = & netsh advfirewall firewall add rule "name=$Name" dir=in action=allow protocol=TCP "localport=$Port" enable=yes 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "netsh could not add firewall rule ${Name}: $out" }
+    }
+    if ($RemoteIp) {
+        $out = & netsh advfirewall firewall set rule "name=$Name" new "remoteip=$($RemoteIp -join ',')" 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "netsh could not restrict firewall rule ${Name}: $out" }
+    }
 }
-if ($AllowFrom) {
-    $list = $AllowFrom -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-    $rule | Set-NetFirewallRule -RemoteAddress $list
-    Write-Host "Rule $($rule.Name): SSH allowed only from $($list -join ', ') (other rules opening port 22 still apply)"
+
+$list = if ($AllowFrom) { @($AllowFrom -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @() }
+$netSec = $true
+try { Import-Module NetSecurity -ErrorAction Stop }
+catch { $netSec = $false; Write-Host "NetSecurity module not loadable here ($($_.Exception.Message.Split([Environment]::NewLine)[0])) - using netsh." }
+if ($netSec) {
+    $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+    if (-not $rule) { $rule = Get-NetFirewallRule -Name 'SshKeyLogin-In-TCP' -ErrorAction SilentlyContinue }
+    if (-not $rule) {
+        $rule = New-NetFirewallRule -Name 'SshKeyLogin-In-TCP' -DisplayName 'OpenSSH Server (TCP 22)' `
+                -Enabled True -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
+    }
+    if ($list) { $rule | Set-NetFirewallRule -RemoteAddress $list }
+    $ruleName = $rule.Name
+} else {
+    $ruleName = 'SshKeyLogin-In-TCP'
+    Set-SshFirewallNetsh $ruleName 22 $list
 }
+Write-Host "Firewall rule ${ruleName}: inbound TCP 22 allowed."
+if ($list) { Write-Host "Rule ${ruleName}: SSH allowed only from $($list -join ', ') (other rules opening port 22 still apply)" }
 
 # --- 5. Default shell = PowerShell 7 when present, then restart ---------------------------------
 $pwsh7 = 'C:\Program Files\PowerShell\7\pwsh.exe'
