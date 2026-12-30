@@ -62,20 +62,48 @@ $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $elevated) { Write-Error 'Run this script elevated (Run as administrator).'; exit 1 }
 
+# Making SYSTEM or another user the owner of a file needs SeRestorePrivilege enabled in the token, and
+# rewriting a file whose ACL leaves Administrators out needs SeTakeOwnershipPrivilege. An elevated admin
+# holds both, disabled. "icacls /setowner" failed on Windows Server 2012 R2 (likely for this reason), so
+# enable them here once and write owner + ACL in-process.
+Add-Type -Namespace SshKeyLogin -Name TokenPrivilege -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+struct TokPriv1 { public int Count; public long Luid; public int Attr; }
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr proc, int access, out IntPtr token);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokPriv1 state, int len, IntPtr prev, IntPtr retLen);
+public static void Enable(string name) {
+    IntPtr token;
+    if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) throw new System.ComponentModel.Win32Exception();
+    try {
+        TokPriv1 tp = new TokPriv1();
+        tp.Count = 1; tp.Attr = 2;
+        if (!LookupPrivilegeValue(null, name, out tp.Luid)) throw new System.ComponentModel.Win32Exception();
+        bool ok = AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        int err = Marshal.GetLastWin32Error();
+        if (!ok || err != 0) throw new System.ComponentModel.Win32Exception(err);
+    } finally { CloseHandle(token); }
+}
+'@
+foreach ($priv in 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege') {
+    try { [SshKeyLogin.TokenPrivilege]::Enable($priv) }
+    catch { Write-Error "Cannot enable $priv ($($_.Exception.Message)); key file permissions cannot be set."; exit 1 }
+}
+
 function Set-SshFileAcl([string]$Path, [string]$OwnerSid, [string[]]$AllowSids) {
     # sshd ignores a key file whose owner or ACL lets anyone else in ("Bad owner" / "bad permissions").
-    # Set the owner, drop inheritance, grant FullControl to exactly $AllowSids, remove every other entry.
-    & icacls $Path /setowner "*$OwnerSid" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed on $Path" }
-    $grant = foreach ($s in $AllowSids) { '/grant:r'; "*${s}:F" }
-    & icacls $Path /inheritance:r @grant | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls /grant failed on $Path" }
-    $extra = (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
-        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -notin $AllowSids } | Sort-Object -Unique
-    foreach ($s in $extra) {
-        & icacls $Path /remove "*$s" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "icacls /remove $s failed on $Path" }
+    # Write the owner and a protected ACL of exactly FullControl for $AllowSids in one call.
+    $sec = New-Object Security.AccessControl.FileSecurity
+    $sec.SetOwner([Security.Principal.SecurityIdentifier]::new($OwnerSid))
+    $sec.SetAccessRuleProtection($true, $false)
+    foreach ($s in $AllowSids) {
+        $sec.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($s), 'FullControl', 'Allow'))
     }
+    try { [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $sec) }
+    catch { throw "Cannot set owner/ACL on ${Path}: $($_.Exception.Message)" }
     # Read back and refuse to report success on a file that still has the wrong owner or an extra entry.
     $acl   = Get-Acl -LiteralPath $Path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
